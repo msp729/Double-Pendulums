@@ -3,31 +3,36 @@ extern crate graphics;
 extern crate opengl_graphics;
 extern crate piston;
 
-use std::env;
 use std::f64::consts::PI;
 use std::time::Instant;
 
+use clap::Parser;
+use clap_derive::ValueEnum;
 use colors_transform::{Color, Hsl, Rgb};
 use glutin_window::GlutinWindow as Window;
-use graphics::{CircleArc, DrawState, Ellipse, Graphics, Line};
 use graphics::types::Matrix2d;
+use graphics::{CircleArc, DrawState, Ellipse, Line};
 use opengl_graphics::{GlGraphics, OpenGL};
-use piston::{UpdateArgs, UpdateEvent};
-use piston::event_loop::{Events, EventSettings};
+use piston::event_loop::{EventSettings, Events};
 use piston::input::{RenderArgs, RenderEvent};
 use piston::window::WindowSettings;
+use piston::{UpdateArgs, UpdateEvent};
+use rayon::prelude::*;
 
 mod compile_pngs;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, ValueEnum)]
 enum Quality {
     // High - 3, Medium - 2, Low - 1
+    #[value(alias = "3")]
     High = 3,
+    #[value(alias = "2")]
     Medium = 2,
+    #[value(alias = "1")]
     Low = 1,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, ValueEnum)]
 enum VaryingType {
     Angle = 0,
     Length1 = 1,
@@ -49,41 +54,53 @@ struct Pendulum {
     color: Rgb,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Parser)]
+#[command(about = "A double-pendulum renderer")]
 struct Settings {
-    g: f64,
-    max_m1: f64,
-    max_m2: f64,
-    r1: f64,
-    r2: f64,
-    // sep: f64,
-    mag: f64,
-    pend_transp: f64,
-    pend_width: f64,
-    speed: f64,
-    quality: Quality,
+    /// Number of pendulums to simulate.
+    #[arg(
+        short = 'p',
+        long = "pendulums",
+        visible_short_alias = 'n',
+        default_value = "50000"
+    )]
+    amt_pend: usize,
+    /// Choose what to initially vary among the pendulums.
+    #[arg(short, long = "vary", default_value = "angle")]
     varying: VaryingType,
-    // amt_pend: i32,
-}
-
-impl Settings {
-    fn new() -> Settings {
-        Settings {
-            g: 0.1,
-            max_m1: 10.0,
-            max_m2: 10.0,
-            r1: 125.0,
-            r2: 125.0,
-            // sep: 0.1,
-            mag: 2.0,
-            pend_transp: 0.05,
-            pend_width: 1.5,
-            speed: 1.0,
-            quality: Quality::Low,
-            varying: VaryingType::Angle,
-            // amt_pend: 50_000,
-        }
-    }
+    /// Angle separation between pendulums.
+    #[arg(short = 's', long = "separation", default_value = "0.1")]
+    amt_sep: f64,
+    /// Max mass of pendulum 1
+    #[arg(long = "mass1", alias = "m1", default_value = "10")]
+    max_m1: f64,
+    /// Max mass of pendulum 2
+    #[arg(long = "mass2", alias = "m2", default_value = "10")]
+    max_m2: f64,
+    /// Length of inner pendulum
+    #[arg(long = "radius1", alias = "r1", default_value = "125")]
+    r1: f64,
+    /// Length of outer pendulum
+    #[arg(long = "radius2", alias = "r2", default_value = "125")]
+    r2: f64,
+    /// Position multiplier, magnification --mag, --magnification
+    #[arg(long, alias = "magnification", default_value = "2")]
+    mag: f64,
+    /// Strength of gravity g, gravity
+    #[arg(short, long = "gravity", default_value = "0.1")]
+    g: f64,
+    /// Transparency of each pendulum. pt, transparency
+    #[arg(long = "transparency", alias = "pt", default_value = "0.05")]
+    pend_transp: f64,
+    /// Line width of each pendulum. pw, width
+    #[arg(long = "width", alias = "pw", default_value = "1.5")]
+    pend_width: f64,
+    /// Speed of the simulation. speed
+    #[arg(short, long, default_value = "1")]
+    speed: f64,
+    /// Quality of the pendulums. -q -quality
+    #[arg(short, long, default_value = "low")]
+    quality: Quality,
 }
 
 impl Pendulum {
@@ -102,13 +119,7 @@ impl Pendulum {
         }
     }
 
-
-    fn update_draw(
-        mut self,
-        settings: Settings,
-        transform: Matrix2d,
-        gl: &mut GlGraphics,
-    ) -> Pendulum {
+    fn update(&mut self, settings: Settings) {
         let a1 = self.a1;
         let a2 = self.a2;
         let a1_v = self.a1_v;
@@ -133,11 +144,25 @@ impl Pendulum {
         den = r2 * (2.0 * m1 + m2 - m2 * (2.0 * a1 - 2.0 * a2).cos());
         let a2_a = (num1 * (num2 + num3 + num4)) / den;
 
-        let x1 = r1 * (a1).sin();
-        let y1 = r1 * (a1).cos();
+        self.a1_v += a1_a * settings.speed;
+        self.a2_v += a2_a * settings.speed;
+        self.a1 += a1_v * settings.speed;
+        self.a2 += a2_v * settings.speed;
+    }
 
-        let x2 = x1 + r2 * (a2).sin();
-        let y2 = y1 + r2 * (a2).cos();
+    fn draw(self, settings: Settings, transform: Matrix2d, gl: &mut GlGraphics) {
+        let a1 = self.a1;
+        let a2 = self.a2;
+        let r1 = self.r1;
+        let r2 = self.r2;
+        let m1 = self.m1;
+        let m2 = self.m2;
+
+        let x1 = r1 * a1.sin();
+        let y1 = r1 * a1.cos();
+
+        let x2 = x1 + r2 * a2.sin();
+        let y2 = y1 + r2 * a2.cos();
 
         let line_t = Line::new(
             [
@@ -184,15 +209,19 @@ impl Pendulum {
                 transform,
                 gl,
             );
-        }
-        else if settings.quality == Quality::High {
+        } else if settings.quality == Quality::High {
             let circle_t = Ellipse::new([
                 self.color.get_red() / 255.0,
                 self.color.get_blue() / 255.0,
                 self.color.get_green() / 255.0,
                 settings.pend_transp as f32,
             ]);
-            let bl_circle_t = CircleArc::new([0.0, 0.0, 0.0, settings.pend_transp as f32],0.0, 0.0, 2.0 * PI);
+            let bl_circle_t = CircleArc::new(
+                [0.0, 0.0, 0.0, settings.pend_transp as f32],
+                0.0,
+                0.0,
+                2.0 * PI,
+            );
             circle_t.draw(
                 [x1 * mag - (m1 / 2.0), y1 * mag - (m1 / 2.0), m1, m1],
                 &DrawState::default(),
@@ -218,13 +247,6 @@ impl Pendulum {
                 gl,
             );
         }
-
-        self.a1_v += a1_a * settings.speed;
-        self.a2_v += a2_a * settings.speed;
-        self.a1 += a1_v * settings.speed;
-        self.a2 += a2_v * settings.speed;
-
-        self
     }
 }
 
@@ -246,17 +268,16 @@ impl App {
             // Clear the screen.
             clear([0.2, 0.2, 0.2, 1.0], gl);
 
-            for ui in 0..self.pends.len() {
-                //((time/0.5) as u8)  {
+            for pend in self.pends.iter() {
                 let new_transform = c.transform.trans(mid_x, mid_y);
 
-                self.pends[ui] = self.pends[ui].update_draw(self.settings, new_transform, gl);
+                pend.draw(self.settings, new_transform, gl);
             }
         });
     }
 
     // Update function to print the fps to the console.
-    fn update(&mut self, args: &UpdateArgs) {
+    fn update(&mut self, _args: &UpdateArgs) {
         if (self.fps_counter % 10) == 0 {
             let now = Instant::now();
             let elapsed = now.duration_since(self.last_update);
@@ -264,180 +285,50 @@ impl App {
             println!("FPS: {}", fps);
             self.last_update = now;
         }
+        self.pends
+            .par_iter_mut()
+            .for_each(|pend| pend.update(self.settings));
         self.fps_counter += 1;
     }
 }
 
 pub fn main() {
-    let mut amt_pend: usize = 50_000;
-    let mut amt_sep: f64 = 0.1;
+    let settings = Settings::parse();
 
-    // Parse the command line arguments and add help args which return and print a message.
-    let args: Vec<String> = env::args().collect();
-    let mut settings = Settings::new();
-
-    // Parse command line arguments
-    let mut compile = false;
-    let mut compile_frames = 50;
-    for i in 0..args.len() {
-        match args[i].as_str() {
-            "-h" | "--help" => {
-                println!("Usage: {} [OPTIONS]", args[0]);
-                println!("\n\nOptions:");
-                println!("  -h, --help\t\t\tPrint this help message.");
-                println!(
-                    "  -p, --pendulums\t\tNumber of pendulums to simulate. [{}]",
-                    amt_pend
-                );
-                println!("  -n\t\t\t\tAlias for -p.");
-                println!("  -v, --vary\t\t\tVary the angle, length1, length2, mass1, or mass2. [angle]");
-                println!(
-                    "  -s, --separation\t\tSeparation between pendulums. [{}] (used only when varying angle)",
-                    amt_sep
-                );
-                println!(
-                    "  -m1, --mass1\t\t\tMass of pendulum part 1. [{}] (used as max mass1 when varying mass1)",
-                    settings.max_m1
-                );
-                println!(
-                    "  -m2, --mass2\t\t\tMass of pendulum part 2. [{}] (used as max mass2 when varying mass2)",
-                    settings.max_m2
-                );
-                println!(
-                    "  -r1, --radius1\t\t\tLength of pendulum part 1. [{}]",
-                    settings.r1
-                );
-                println!(
-                    "  -r2, --radius2\t\t\tLength of pendulum part 2. [{}]",
-                    settings.r2
-                );
-                println!(
-                    "  -mag, --magnification\t\tPosition multiplier. [{}]",
-                    settings.mag
-                );
-                println!("  -g, --gravity\t\t\tGravity/Speed[ish]. [{}]",
-                         settings.g
-                );
-                println!(
-                    "  -pt, --transparency\t\tTransparency of each pendulum. [{}]",
-                    settings.pend_transp
-                );
-                println!(
-                    "  -pw, --width\t\t\tLine width of pendulums. [{}]\n",
-                    settings.pend_width
-                );
-                println!(" -speed\t\t\t\tSpeed of the simulation. [{}]", settings.speed);
-                println!("  -q, --quality\t\t\tQuality of the pendulums. (1-3) [1]");
-                println!("  -c, --compile\t\t\tCompile the frames into a video, suitable for large amounts of pendulums. [false] ");
-                println!("  -f, --frames\t\t\tNumber of frames to compile. [50]");
-
-                return;
-            }
-            "-p" | "--pendulums" | "-n" => {
-                amt_pend = args[i + 1].parse().unwrap();
-            }
-            "-v" | "--vary" => {
-                settings.varying = match args[i + 1].as_str() {
-                    "angle" => VaryingType::Angle,
-                    "length1" => VaryingType::Length1,
-                    "length2" => VaryingType::Length2,
-                    "mass1" => VaryingType::Mass1,
-                    "mass2" => VaryingType::Mass2,
-                    _ => VaryingType::Angle,
-                };
-            }
-            "-s" | "--separation" => {
-                amt_sep = args[i + 1].parse().unwrap();
-            }
-            "-m1" | "--mass1" => {
-                settings.max_m1 = args[i + 1].parse().unwrap();
-            }
-            "-m2" | "--mass2" => {
-                settings.max_m2 = args[i + 1].parse().unwrap();
-            }
-            "-r1" | "--radius1" => {
-                settings.r1 = args[i + 1].parse().unwrap();
-            }
-            "-r2" | "--radius2" => {
-                settings.r2 = args[i + 1].parse().unwrap();
-            }
-            "-mag" | "--magnification" => {
-                settings.mag = args[i + 1].parse().unwrap();
-            }
-            "-g" | "--gravity" => {
-                settings.g = args[i + 1].parse().unwrap();
-            }
-            "-pt" | "--transparency" => {
-                settings.pend_transp = args[i + 1].parse().unwrap();
-            }
-            "-pw" | "--width" => {
-                settings.pend_width = args[i + 1].parse().unwrap();
-            }
-            "-speed" => {
-                settings.speed = args[i + 1].parse().unwrap();
-            }
-            "-q" | "--quality" => {
-                settings.quality = match args[i + 1].parse().unwrap() {
-                    1 => Quality::Low,
-                    2 => Quality::Medium,
-                    3 => Quality::High,
-                    _ => Quality::Low,
-                };
-            }
-            "-c" | "--compile" => {
-                compile = true;
-            }
-            "-f" | "--frames" => {
-                compile_frames = args[i + 1].parse().unwrap();
-            }
-            _ => {
-                // If the argument is not found print a message (will log on numbers too tho).
-                if args[i].contains("-") {
-                    println!("Unknown argument: {}", args[i]);
-                }
-            }
-        }
-    }
-
-    // If the compile flag is set, compile the frames and exit.
-
-
-
-
-    // Innit the pendulums
+    // Init the pendulums
     let mut pends = Vec::new();
-    for i in 0..amt_pend {
+    for i in 0..settings.amt_pend {
         match settings.varying {
             VaryingType::Angle => {
                 pends.push(Pendulum::new(
-                    -2.0 + (i as f64 * (amt_sep / amt_pend as f64)),
-                    -2.0 + (i as f64 * (amt_sep / amt_pend as f64)),
+                    -2.0 + (i as f64 * (settings.amt_sep / settings.amt_pend as f64)),
+                    -2.0 + (i as f64 * (settings.amt_sep / settings.amt_pend as f64)),
                     settings.r1,
                     settings.r2,
                     settings.max_m1,
                     settings.max_m2,
                     Hsl::from(
-                        i as f32 * (360.0 / amt_pend as f32),
+                        i as f32 * (360.0 / settings.amt_pend as f32),
                         100.0f32,
                         50.0f32,
                     )
-                        .to_rgb(),
+                    .to_rgb(),
                 ));
             }
             VaryingType::Length1 => {
                 pends.push(Pendulum::new(
                     -2.0,
                     -2.0,
-                    settings.r1 + (i as f64 * (settings.max_m1 / amt_pend as f64)),
+                    settings.r1 + (i as f64 * (settings.max_m1 / settings.amt_pend as f64)),
                     settings.r2,
                     settings.max_m1,
                     settings.max_m2,
                     Hsl::from(
-                        i as f32 * (360.0 / amt_pend as f32),
+                        i as f32 * (360.0 / settings.amt_pend as f32),
                         100.0f32,
                         50.0f32,
                     )
-                        .to_rgb(),
+                    .to_rgb(),
                 ));
             }
             VaryingType::Length2 => {
@@ -445,15 +336,15 @@ pub fn main() {
                     -2.0,
                     -2.0,
                     settings.r1,
-                    settings.r2 + (i as f64 * (settings.max_m2 / amt_pend as f64)),
+                    settings.r2 + (i as f64 * (settings.max_m2 / settings.amt_pend as f64)),
                     settings.max_m1,
                     settings.max_m2,
                     Hsl::from(
-                        i as f32 * (360.0 / amt_pend as f32),
+                        i as f32 * (360.0 / settings.amt_pend as f32),
                         100.0f32,
                         50.0f32,
                     )
-                        .to_rgb(),
+                    .to_rgb(),
                 ));
             }
             VaryingType::Mass1 => {
@@ -462,14 +353,14 @@ pub fn main() {
                     -2.0,
                     settings.r1,
                     settings.r2,
-                    i as f64 * (settings.max_m1 / amt_pend as f64),
+                    i as f64 * (settings.max_m1 / settings.amt_pend as f64),
                     settings.max_m2,
                     Hsl::from(
-                        i as f32 * (360.0 / amt_pend as f32),
+                        i as f32 * (360.0 / settings.amt_pend as f32),
                         100.0f32,
                         50.0f32,
                     )
-                        .to_rgb(),
+                    .to_rgb(),
                 ));
             }
             VaryingType::Mass2 => {
@@ -479,37 +370,32 @@ pub fn main() {
                     settings.r1,
                     settings.r2,
                     settings.max_m1,
-                    i as f64 * (settings.max_m2 / amt_pend as f64),
+                    i as f64 * (settings.max_m2 / settings.amt_pend as f64),
                     Hsl::from(
-                        i as f32 * (360.0 / amt_pend as f32),
+                        i as f32 * (360.0 / settings.amt_pend as f32),
                         100.0f32,
                         50.0f32,
                     )
-                        .to_rgb(),
+                    .to_rgb(),
                 ));
             }
         }
     }
 
-    if compile {
-        compile_pngs::main(compile_frames, pends, amt_sep, settings);
-        return;
-    }
-    
     let opengl = OpenGL::V3_2;
 
     // Create a Glutin window.
     let mut window: Window = WindowSettings::new(
         format!(
             "Double Pendulum Simulator! [{} pends, {} deg]",
-            amt_pend, amt_sep
+            settings.amt_pend, settings.amt_sep
         ),
         [600, 600],
     )
-        .graphics_api(opengl)
-        .exit_on_esc(true)
-        .build()
-        .unwrap();
+    .graphics_api(opengl)
+    .exit_on_esc(true)
+    .build()
+    .unwrap();
 
     // Create and run the app
     let mut app = App {
@@ -535,9 +421,3 @@ pub fn main() {
         }
     }
 }
-// mod main_processing;
-//
-// fn main() {
-//     main_processing::main();
-// }
-

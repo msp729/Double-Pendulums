@@ -1,12 +1,14 @@
-use std::process::Command;
+use crate::{Pendulum, Quality, Settings};
 use colors_transform::{Color, Hsl};
 use image::{ImageBuffer, Rgba};
-use imageproc::drawing::{Blend, draw_antialiased_line_segment_mut, draw_filled_circle_mut, draw_filled_rect_mut, draw_hollow_circle_mut, draw_line_segment_mut};
+use imageproc::drawing::{
+    draw_antialiased_line_segment_mut, draw_filled_circle_mut, draw_filled_rect_mut,
+    draw_hollow_circle_mut, draw_line_segment_mut, Blend,
+};
 use imageproc::rect::Rect;
-use crate::{Pendulum, Settings, Quality};
+use std::process::Command;
 
 static IMAGE_SIDE_LENGTH: u32 = 1500;
-
 
 impl Pendulum {
     fn update_draw_img(
@@ -44,7 +46,6 @@ impl Pendulum {
         let x2 = x1 + r2 * (a2).sin();
         let y2 = y1 + r2 * (a2).cos();
 
-
         // let line_t = Line::new(
         //     [
         //         self.color.get_red() as u8,
@@ -57,23 +58,72 @@ impl Pendulum {
 
         let mag = settings.mag;
 
-        let color = Rgba([self.color.get_red() as u8, self.color.get_blue() as u8, self.color.get_green() as u8, (settings.pend_transp * 255.0f64) as u8]);
+        let color = Rgba([
+            self.color.get_red() as u8,
+            self.color.get_blue() as u8,
+            self.color.get_green() as u8,
+            (settings.pend_transp * 255.0f64) as u8,
+        ]);
 
         let midpt = (IMAGE_SIDE_LENGTH / 2) as f64;
-        draw_line_segment_mut(image, (midpt as f32, midpt as f32), ((x1 * mag + midpt) as f32, (y1 * mag + midpt) as f32), color);
-        draw_line_segment_mut(image, ((x1 * mag + midpt) as f32, (y1 * mag + midpt) as f32), ((x2 * mag + midpt) as f32, (y2 * mag + midpt) as f32), color);
-
+        draw_line_segment_mut(
+            image,
+            (midpt as f32, midpt as f32),
+            ((x1 * mag + midpt) as f32, (y1 * mag + midpt) as f32),
+            color,
+        );
+        draw_line_segment_mut(
+            image,
+            ((x1 * mag + midpt) as f32, (y1 * mag + midpt) as f32),
+            ((x2 * mag + midpt) as f32, (y2 * mag + midpt) as f32),
+            color,
+        );
 
         if settings.quality == Quality::Medium {
-            draw_filled_circle_mut(image, ((x1 * mag - (m1 / 2.0) + midpt) as i32, (y1 * mag - (m1 / 2.0) + midpt) as i32), m1 as i32, color);
-            draw_filled_circle_mut(image, ((x2 * mag - (m2 / 2.0) + midpt) as i32, (y2 * mag - (m2 / 2.0) + midpt) as i32), m2 as i32, color);
-        }
-        else if settings.quality == Quality::High {
+            draw_filled_circle_mut(
+                image,
+                (
+                    (x1 * mag - (m1 / 2.0) + midpt) as i32,
+                    (y1 * mag - (m1 / 2.0) + midpt) as i32,
+                ),
+                m1 as i32,
+                color,
+            );
+            draw_filled_circle_mut(
+                image,
+                (
+                    (x2 * mag - (m2 / 2.0) + midpt) as i32,
+                    (y2 * mag - (m2 / 2.0) + midpt) as i32,
+                ),
+                m2 as i32,
+                color,
+            );
+        } else if settings.quality == Quality::High {
             let black_transparent = Rgba([0, 0, 0, (settings.pend_transp * 255.0f64) as u8]);
-            draw_filled_circle_mut(image, ((x1 * mag + midpt) as i32, (y1 * mag + midpt) as i32), m1 as i32, color);
-            draw_filled_circle_mut(image, ((x2 * mag + midpt) as i32, (y2 * mag + midpt) as i32), m2 as i32, color);
-            draw_hollow_circle_mut(image, ((x1 * mag + midpt) as i32, (y1 * mag + midpt) as i32), m1 as i32, black_transparent);
-            draw_hollow_circle_mut(image, ((x2 * mag + midpt) as i32, (y2 * mag + midpt) as i32), m2 as i32, black_transparent);
+            draw_filled_circle_mut(
+                image,
+                ((x1 * mag + midpt) as i32, (y1 * mag + midpt) as i32),
+                m1 as i32,
+                color,
+            );
+            draw_filled_circle_mut(
+                image,
+                ((x2 * mag + midpt) as i32, (y2 * mag + midpt) as i32),
+                m2 as i32,
+                color,
+            );
+            draw_hollow_circle_mut(
+                image,
+                ((x1 * mag + midpt) as i32, (y1 * mag + midpt) as i32),
+                m1 as i32,
+                black_transparent,
+            );
+            draw_hollow_circle_mut(
+                image,
+                ((x2 * mag + midpt) as i32, (y2 * mag + midpt) as i32),
+                m2 as i32,
+                black_transparent,
+            );
         }
 
         self.a1_v += a1_a * settings.speed;
@@ -85,7 +135,12 @@ impl Pendulum {
     }
 }
 
-pub(crate) fn main(compile_frames: i32, mut pends: Vec<Pendulum>, amt_sep: f64, settings: Settings) {
+pub(crate) fn main(
+    compile_frames: i32,
+    mut pends: Vec<Pendulum>,
+    amt_sep: f64,
+    settings: Settings,
+) {
     // Innit the pendulums
     // let mut pends = Vec::new();
     // for i in 0..amt_pend {
@@ -103,7 +158,7 @@ pub(crate) fn main(compile_frames: i32, mut pends: Vec<Pendulum>, amt_sep: f64, 
     //     ));
     // }
     let amt_pend = pends.len();
-    
+
     // Try creating the folder /frames if it doesn't exist.
     std::fs::create_dir("frames").unwrap_or_default();
 
@@ -111,7 +166,11 @@ pub(crate) fn main(compile_frames: i32, mut pends: Vec<Pendulum>, amt_sep: f64, 
     for frame_i in 0..compile_frames {
         let mut image = Blend(image::RgbaImage::new(IMAGE_SIDE_LENGTH, IMAGE_SIDE_LENGTH));
         // fill the image with (0.2, 0.2, 0.2, 1.0)
-        draw_filled_rect_mut(&mut image, Rect::at(0, 0).of_size(1500, 1500), Rgba([51, 51, 51, 255]));
+        draw_filled_rect_mut(
+            &mut image,
+            Rect::at(0, 0).of_size(1500, 1500),
+            Rgba([51, 51, 51, 255]),
+        );
         for i in 0..amt_pend {
             pends[i] = pends[i].update_draw_img(settings, &mut image);
             // if i % 10000 == 0 {println!("Updated pendulum {}", i);}
